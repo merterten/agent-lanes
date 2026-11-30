@@ -1,6 +1,6 @@
 # Claude talimat dosyaları (kurulum paketi)
 
-Bu dosyada dört parça var. Her parçayı başlığında yazan yere kopyala. `<KÖŞELİ_PARANTEZ>` alanlarını doldur.
+Bu dosyada yedi parça var (sürüm 2: 5-7 yeni). Her parçayı başlığında yazan yere kopyala. `<KÖŞELİ_PARANTEZ>` alanlarını doldur.
 Rehberin kendisi: aynı klasördeki `KURULUM.md`.
 
 ---
@@ -13,7 +13,7 @@ Nereye: yeni makinede bu klasörde `claude` başlat ve aşağıdaki metni ilk me
 Sen bu makinenin kurulum asistanısın. Aynı klasördeki KURULUM.md rehberini adım adım uygula.
 
 Kurallar:
-- Bölüm sırasına uy (1'den 17'ye). Her bölümün başında ne yapacağını 2-3 satırda söyle.
+- Bölüm sırasına uy (1'den 17'ye; 18-22 isteğe bağlı eklemeler, sahibine hangilerini istediğini sor). Her bölümün başında ne yapacağını 2-3 satırda söyle.
 - Önce mevcut durumu kontrol et (command -v, --version, systemctl --user status, dosya var mı); zaten
   kurulu ve çalışan bir şeyi yeniden kurma.
 - Bir dosyayı değiştirmeden önce yanına yedek al: <dosya>.bak-YYYYMMDD-<neden>. Sembolik bağ değiştirmeden
@@ -28,7 +28,7 @@ Kurallar:
   FAIL varsa düzeltmeden sonraki bölüme geçme.
 - Her bölüm sonunda kısa bir doğrulama yap (sürüm, servis durumu, test komutu) ve sonucu tek satırla yaz.
 - Sonunda: kurulanların listesi, atlananlar ve nedeni, benim yapmam gerekenler.
-- Kurulum bitince Parça 2, 3, 4'ü yerlerine kopyala (değerleri bana sorarak doldur).
+- Kurulum bitince Parça 2-7'yi yerlerine kopyala (değerleri bana sorarak doldur).
 ```
 
 ---

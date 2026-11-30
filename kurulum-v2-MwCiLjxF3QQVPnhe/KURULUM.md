@@ -1098,7 +1098,7 @@ claude -c ; claude -r ; cmd -c ; cmd -r
 
 ## 17. Claude talimat dosyaları
 
-Pakette `CLAUDE.md` adlı ayrı dosya olarak da var. İçinde dört parça:
+Pakette `CLAUDE.md` adlı ayrı dosya olarak da var. İçinde yedi parça:
 
 1. **Kurulum asistanı talimatı:** yeni makinede ilk Claude oturumuna yapıştır; Claude bu rehberi adım adım, onayınla uygular.
 2. **`~/.claude/CLAUDE.md` şablonu:** her oturum için genel kurallar.
