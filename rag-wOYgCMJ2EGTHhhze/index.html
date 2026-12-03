@@ -1,0 +1,93 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>A private RAG system for a five-machine home AI setup</title>
+<style>:root{color-scheme:dark;--bg:#0d1117;--bg-alt:#161b22;--fg:#e6edf3;--mut:#8b949e;--line:#30363d;--acc:#58a6ff;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--ff:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;--fm:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.62 var(--ff)}a{color:var(--acc)}
+.site-head{padding:12px 16px;border-bottom:1px solid var(--line)}.brand{font-weight:700}.brand .t{color:var(--acc)}.brand-sub{color:var(--mut);font-weight:400;font-size:13px}
+main{max-width:960px;margin:0 auto;padding:12px 16px 40px}h1{font-size:clamp(21px,5.6vw,30px);line-height:1.2;margin:8px 0}
+h2{font-size:19px;margin:36px 0 12px;padding-top:12px;border-top:1px solid var(--line)}h3{font-size:16px;margin:18px 0 8px}
+p,li{max-width:78ch}ul,ol{padding-left:22px}li{margin:4px 0}.muted{color:var(--mut);font-size:14px}
+code{font-family:var(--fm);font-size:.92em;background:var(--bg-alt);border:1px solid var(--line);border-radius:6px;padding:0 4px}
+pre{overflow-x:auto;background:var(--bg-alt);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font:13px/1.5 var(--fm)}pre code{border:0;padding:0;background:none}
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:12px;margin:0 0 12px}table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}th{background:var(--bg-alt)}tr:last-child td{border-bottom:0}
+.card{border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:8px;background:var(--bg-alt);padding:10px 14px;margin:12px 0}
+.card.warn{border-left-color:var(--warn)}.card.ok{border-left-color:var(--ok)}.pill{display:inline-block;padding:0 8px;border:1px solid var(--line);border-radius:999px;font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
+@media (max-width:600px){th,td{padding:6px 8px}}</style></head><body>
+<header class="site-head"><span class="brand">mert<span class="t">erten</span><span class="brand-sub"> · plan</span></span></header>
+<main>
+<span class="pill">Draft plan · 2026-12-03</span>
+<h1>A private RAG system for a five-machine home AI setup</h1>
+<p class="muted">Companion to the <a href="../kurulum/">setup guide</a> (WSL + Claude Code + sandboxed OpenCode / Command Code workers + lane + herdr + Heeler). Nothing here is built yet: this is the plan.</p>
+
+<div class="card"><strong>In one sentence:</strong> one local search index that every Claude session can query through a small MCP tool, built with local models on the PC's GPU, with confidential work data indexed only on the machine that holds it and never shown to the cheap sandboxed workers.</div>
+
+<h2>1. The machines and their jobs</h2>
+<div class="tw"><table>
+<tr><th>Machine</th><th>Hardware</th><th>Holds</th><th>RAG job</th></tr>
+<tr><td><strong>PC</strong> (Windows + WSL)</td><td>RTX 4090 24 GB, 32 GB RAM, ~830 GB free</td><td>Fusion trading project, Claude memory and rules</td><td><strong>Embedding and query server</strong> for the personal collections (the only real GPU)</td></tr>
+<tr><td><strong>Laptop</strong> (Windows + WSL)</td><td>20 threads, 16 GB RAM, ~950 GB free</td><td>Live trading bots + <strong>personal project folders</strong> (moved here)</td><td>Storage only. A nightly text-only <code>rsync</code> (nice 19) sends changed files to the PC. No models, no heavy work next to the live bots</td></tr>
+<tr><td><strong>Mac mini M2</strong></td><td>16 GB, ~60 GB free</td><td><strong>Confidential work project</strong> (all of it, moved here)</td><td>Its <strong>own separate index</strong>, embedded locally (Metal), so work data never leaves this machine</td></tr>
+<tr><td><strong>Mac mini M6</strong></td><td>16 GB, 12 cores</td><td>Book originals + OCR output</td><td><strong>Extraction</strong>: OCR, PDF and spreadsheet to Markdown, then ships the text to the PC</td></tr>
+<tr><td><strong>MacBook Pro</strong></td><td>16 GB, disk 93 % full</td><td>Nothing new</td><td>Client only (Heeler / ssh). Never stores an index</td></tr>
+</table></div>
+
+<h2>2. Architecture</h2>
+<pre><code> M6 (OCR / extract) ─┐   text + sha256, rsync
+ Laptop (projects) ──┼─────────────────────────▶  PC  (WSL, RTX 4090)
+                     │                            llama-server: Qwen3-Embedding + Qwen3-Reranker
+                     │                            SQLite per collection = FTS5 (keywords) + sqlite-vec (vectors)
+                     │                            kb-mcp  (stdio MCP: kb_search, kb_get)
+                     │
+ Mac mini M2 ────────┘ (NOT sent)    own index:  bge-m3 / Qwen3-Embedding-0.6B on Metal
+                                     own kb-mcp, only for Claude sessions on that Mac
+
+ Claude on any machine ── ssh &lt;host&gt; kb-mcp ──▶ search → rerank → chunks with file path + line span</code></pre>
+
+<h3>Pieces</h3>
+<ul>
+<li><strong>Embedding model:</strong> Qwen3-Embedding (4B, or 8B in Q8) on the 4090. It leads the multilingual MTEB board, and the content is mixed Turkish and English. Fallback / Mac model: bge-m3 (MIT, 8K context, dense + sparse).</li>
+<li><strong>Reranker:</strong> Qwen3-Reranker-0.6B re-sorts the top 30 hits down to 5-8.</li>
+<li><strong>Serving:</strong> <code>llama-server --embedding</code> as a systemd user unit, bound to 127.0.0.1 only. Shares the GPU with the existing local LLM engine (both fit in 24 GB).</li>
+<li><strong>Store:</strong> one SQLite file per collection with FTS5 + sqlite-vec, results merged by reciprocal rank fusion. No database server, no Docker; a collection is one file you can copy or delete. Same style as the <code>lane</code> tool (Python stdlib + two small extensions).</li>
+<li><strong>Chunking:</strong> by structure first (Markdown headings, mail message, spreadsheet row group, OCR page), then ~500-800 tokens with overlap. Every chunk keeps <code>path</code>, <code>line/page span</code>, <code>sha256</code>, <code>mtime</code>.</li>
+<li><strong>Access:</strong> an MCP server with two tools: <code>kb_search(query, collection, k)</code> and <code>kb_get(doc, span)</code>. Other machines run it over plain ssh (stdio), so there is no new open port. Answers always cite the file; Claude reads the original before acting on a chunk.</li>
+<li><strong>Freshness:</strong> nightly systemd timer, re-embeds only files whose sha256 changed.</li>
+</ul>
+
+<h2>3. Collections, in order</h2>
+<ol>
+<li><strong>books</strong> (book OCR, book study notes). Low risk, good first test.</li>
+<li><strong>work</strong> (mail, trackers, screenshots OCR, reports). Highest value: hundreds of MB of messy mail and spreadsheets that grep handles badly. Built <em>on the Mac mini only</em>.</li>
+<li><strong>notes</strong> (Claude memory files, rules, friction log, setup guides). Small, but makes knowledge from one project's memory findable from another.</li>
+<li><strong>code: skipped.</strong> For code, Claude's own grep / file reading beats a vector index.</li>
+</ol>
+
+<h2>4. Safety rules</h2>
+<div class="card warn"><ul>
+<li>Confidential work data is embedded and stored only on the machine that holds it. Its index is a separate file and a separate MCP server.</li>
+<li>The kb tool is <strong>never</strong> mounted into an OpenCode / Command Code worker sandbox (same rule as the herdr socket): those workers send their context to a third-party model.</li>
+<li>Retrieved chunks given to Claude go to Anthropic, exactly like Claude reading the file. Nothing goes to an embedding API.</li>
+<li>Workers may write the RAG <em>code</em> (chunker, ingest, MCP server) as lanes, but only against synthetic fixtures; Claude accepts with tests + mutants. Real data is touched only by the host's own timer.</li>
+<li>Servers listen on 127.0.0.1; remote use goes through the existing ssh + Tailscale path.</li>
+</ul></div>
+
+<h2>5. Measuring it</h2>
+<p>For each collection, 30-50 real questions with the file that answers them. Score <strong>recall@5</strong> (right file in the top 5) and keep the numbers in the repo. Re-run after every change of model, chunk size or reranker. If the reranker does not move recall@5, drop it.</p>
+
+<h2>6. Rollout</h2>
+<div class="tw"><table>
+<tr><th>Step</th><th>What</th><th>Done when</th></tr>
+<tr><td>1</td><td><code>llama-server</code> with the embedding model on the PC; books collection; 20 test questions</td><td>recall@5 measured, answers cite the right page</td></tr>
+<tr><td>2</td><td><code>kb-mcp</code> registered for Claude on the PC; nightly timer; laptop text rsync</td><td>Claude answers a cross-project question with sources</td></tr>
+<tr><td>3</td><td>Work index on the Mac mini (local model on Metal), its own <code>kb-mcp</code></td><td>Mail/tracker questions answered with sources, nothing leaves the Mac mini</td></tr>
+<tr><td>4</td><td>Reranker A/B, then a short chapter in the setup guide</td><td>Numbers before/after in the repo</td></tr>
+</table></div>
+
+<h2>7. Open questions</h2>
+<ul>
+<li>Is the Mac mini M2 fast enough to embed the work collection (est. a few hundred MB of text) in one night with a 0.6B model? Test with 1 % first.</li>
+<li>Should the M6 also hold a read-only copy of the work index as a backup? (Default: no, one copy only.)</li>
+</ul>
+<p class="muted">Unlisted page. Draft written with Claude Code.</p>
+</main></body></html>
