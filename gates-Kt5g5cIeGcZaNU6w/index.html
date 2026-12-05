@@ -1,0 +1,111 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Can our research gates find a real edge? (Fusion, 2026-12-05)</title>
+<style>:root{color-scheme:dark;--bg:#0d1117;--bg-alt:#161b22;--fg:#e6edf3;--mut:#8b949e;--line:#30363d;--acc:#58a6ff;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--ff:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;--fm:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.62 var(--ff)}a{color:var(--acc)}
+.site-head{padding:12px 16px;border-bottom:1px solid var(--line)}.brand{font-weight:700}.brand .t{color:var(--acc)}.brand-sub{color:var(--mut);font-weight:400;font-size:13px}
+main{max-width:960px;margin:0 auto;padding:12px 16px 40px}h1{font-size:clamp(21px,5.6vw,30px);line-height:1.2;margin:8px 0}
+h2{font-size:19px;margin:36px 0 12px;padding-top:12px;border-top:1px solid var(--line)}h3{font-size:16px;margin:18px 0 8px}
+p,li{max-width:78ch}ul,ol{padding-left:22px}li{margin:4px 0}.muted{color:var(--mut);font-size:14px}
+code{font-family:var(--fm);font-size:.92em;background:var(--bg-alt);border:1px solid var(--line);border-radius:6px;padding:0 4px}
+pre{overflow-x:auto;background:var(--bg-alt);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font:13px/1.5 var(--fm)}pre code{border:0;padding:0;background:none}
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:12px;margin:0 0 12px}table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}th{background:var(--bg-alt)}tr:last-child td{border-bottom:0}
+.card{border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:8px;background:var(--bg-alt);padding:10px 14px;margin:12px 0}
+.card.warn{border-left-color:var(--warn)}.card.ok{border-left-color:var(--ok)}.pill{display:inline-block;padding:0 8px;border:1px solid var(--line);border-radius:999px;font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
+@media (max-width:600px){th,td{padding:6px 8px}}</style></head><body>
+<header class="site-head"><span class="brand">mert<span class="t">erten</span><span class="brand-sub"> · research notes</span></span></header>
+<main>
+<span class="pill">Findings · 2026-12-05</span>
+<h1>Can our research gates find a real edge? Calibration, filter gates and four new Jamiryo/OYE filters</h1>
+<p class="muted">Fusion (cTrader research rig). Five worker lanes run by Claude Code with DeepSeek workers, each reviewed, mutation-tested and merged into <code>main</code>. Every number below was produced by a script from committed run files; nothing was estimated by hand.</p>
+
+<div class="card"><strong>In one paragraph:</strong> We measured how often our strategy gates pass pure noise and how often they catch a planted edge, on 1,600 + 4,908 engine replays. Both gates keep false positives low, but neither can see a realistic edge with the 15–150 trades a six-month validation window gives us. The proposed Gate v2 is stricter than the current v1, not more powerful. For filters, both new filter gates are safe but nearly blind, mostly because "the filter must beat its base" is almost impossible for a filter that keeps 10–20% of the trades. Four new non-OTT filters were built; two <code>jo-ema-trend</code> cells on gold passed the 2025 discovery screen and are reserved for a 2026 validation run.</div>
+
+<h2>1. Why we did this</h2>
+<p>58 strategy lanes ended NOT CONFIRMED and one idea was CONFIRMED but fragile. A five-seat AI council (Claude chair, Codex skeptic, two DeepSeek seats, a local Qwen librarian) concluded on 2026-12-05: <em>both</em> — most ideas are weak, and the gate cannot tell a realistic edge from none. It ranked three actions: (1) calibrate the gates first, (2) Gate v2, (3) an aggressive demo track. This page reports (1) and the follow-up on filters; (3) is built (<code>tools/demotrack</code>), (2) waits for these numbers.</p>
+
+<h2>2. The gates being tested</h2>
+<div class="tw"><table>
+<tr><th>Gate</th><th>Rule</th><th>p-value</th></tr>
+<tr><td><strong>v1</strong> (current)</td><td>net &gt; 0, PF ≥ 1.10, ≥ 15 cycles, net without best 5 cycles &gt; 0, no month &gt; 40% of net, cost-stress net &gt; 0</td><td>rank among 200 random-direction controls: (#controls ≥ cell + 1)/201</td></tr>
+<tr><td><strong>v2</strong> (proposed)</td><td>same clauses, best-k = max(3, ⌈10% of cycles⌉), an UNDERPOWERED label</td><td>sign-flip test on the cell's own trades (B = 9,999)</td></tr>
+<tr><td><strong>F1</strong> (new, filters)</td><td>v2 clauses on the filtered cell + filter net &gt; base net</td><td>rank among 200 matched random filters (same admission rate)</td></tr>
+<tr><td><strong>F2</strong> (new, filters)</td><td>same clauses + ≥ 10 paired differences</td><td>sign-flip on the trades the filter adds (+) or removes (−)</td></tr>
+</table></div>
+<p>Families of cells are corrected with Holm at 0.05. With 200 controls the smallest possible p is 1/201 ≈ 0.005, so a family of 11 or more cells can never pass v1 or F1 — a design limit the council found and the tables confirm (family pass rate exactly 0 at m = 15).</p>
+
+<h2>3. Calibration 1 — example base, four symbols (lane 54)</h2>
+<p>Base <code>example-ema-cross</code> M15 on USDJPY, XAUUSD, GBPJPY, EURUSD; validation window 2026-01-01..07-01; 200 control seeds each, normal + cost stress = 1,600 runs. A planted edge adds <em>d</em> × sd to every trade of a control (d = 0 … 0.30).</p>
+<div class="tw"><table>
+<tr><th>Question</th><th>v1</th><th>v2</th></tr>
+<tr><td>Pure noise, single cell (max over symbols)</td><td>1.0%</td><td>0%</td></tr>
+<tr><td>Pure noise, families m = 1–15 (max)</td><td>3.9% (GBPJPY, m = 9)</td><td>0%</td></tr>
+<tr><td>Planted d = 0.30, 150 trades — USDJPY</td><td>57.5%</td><td>47.0%</td></tr>
+<tr><td>… GBPJPY / EURUSD</td><td>26.5% / 33.0%</td><td>6.0% / 12.0%</td></tr>
+<tr><td>Planted d = 0.30, 80 trades — XAUUSD</td><td>59.0%</td><td>49.0%</td></tr>
+<tr><td>Below ~80 trades, any d</td><td colspan="2">almost nothing passes either gate</td></tr>
+</table></div>
+<div class="card warn"><strong>Review caught a bug that flipped the conclusion.</strong> The worker added the planted shift to every trade but only <em>once</em> to the net used for v1's p-value and the cost-stress net. Committed tables showed v1 at 5% and v2 at 37.5% (USDJPY d = 0.30, n = 150); the corrected numbers are 57.5% vs 47%. Then a reviewer mutant's output was accidentally committed (the acceptance tool restores mutated code but not regenerated files); it was replaced before the merge.</div>
+
+<h2>4. Calibration 2 — OYE bases and filter gates (lane 56)</h2>
+<p>Six bases: <code>oye-ema-mtf</code> (B1 gold, B2 USDJPY), <code>oye-ichi-cloud</code> (B3, B4), <code>oye-level-fade</code> (B5, B6). 4,908 runs: 200 strategy controls, 200 matched random filters (admission rate of <code>lt-oye-stack</code>, ~10–17%), the 48 real <code>lt-oye-stack</code> cells, all with cost stress.</p>
+<h3>4a. v1 vs v2 on OYE bases</h3>
+<div class="tw"><table>
+<tr><th>Question</th><th>v1</th><th>v2</th></tr>
+<tr><td>Pure noise, single cell (max)</td><td>4.5% (B1)</td><td>0%</td></tr>
+<tr><td>Pure noise, family m = 9 (max)</td><td>4.6% (B5)</td><td>0%</td></tr>
+<tr><td>Planted d = 0.10, 150 trades — B1 gold</td><td>60.5%</td><td>12.0%</td></tr>
+<tr><td>Planted d = 0.30, 150 trades — B1 / B2</td><td>99.5% / 38.2%</td><td>99.5% / 12.1%</td></tr>
+<tr><td>Planted d = 0.30 — B3/B4 ichi-cloud</td><td>≤ 1.5%</td><td>≤ 0.5%</td></tr>
+</table></div>
+<p>Same picture as calibration 1: v2 never passes noise, but v1 finds a planted edge as often or more often. On losing bases (ichi-cloud) even a strong planted edge is not enough to make the cell profitable, so nothing passes.</p>
+<h3>4b. Filter gates F1 and F2</h3>
+<div class="tw"><table>
+<tr><th>Question</th><th>F1</th><th>F2</th></tr>
+<tr><td>Random filter as the cell, single (max)</td><td>0.5%</td><td>0%</td></tr>
+<tr><td>Random-filter families m = 1–15 (max)</td><td>4.8% (B1, m = 9)</td><td>0%</td></tr>
+<tr><td>Oracle filter, s = 0.30 (keeps winners 30% more, losers 30% less) — B3</td><td>13.5%</td><td>0%</td></tr>
+<tr><td>Same oracle — B1 gold</td><td>0.5%</td><td>0%</td></tr>
+<tr><td>Share of oracle draws failing "beat the base" — B1</td><td colspan="2">99.5–100%</td></tr>
+</table></div>
+<p><strong>Why the filter gates are blind:</strong> at an admission rate of ~17%, a filter keeps about 22 of gold B1's 128 validation trades. To beat the base's total net (+604) each kept trade must be about six times as profitable (604/22 vs 604/128) as the average base trade. "Beat the base" measures total money, not trade quality, so it rejects almost any selective filter on a profitable base — and on a losing base it is trivially passed. Two arithmetic bugs (F1's p used "net + $1", and the oracle's stress copy kept random extra trades) were found in review and fixed before these numbers.</p>
+<h3>4c. The real <code>lt-oye-stack</code> filter (Guy + Jamiryo "ALL3")</h3>
+<p>All 48 cells NOT CONFIRMED under every gate. On gold B1 it turns the base's +604 into −150 … +150; on the losing bases it "beats the base" only by trading less. This agrees with the earlier LT4 lane, where it never reached stage 1 in discovery.</p>
+
+<h2>5. Four new non-OTT filters (lane 57)</h2>
+<p>OTT is out by owner decision (2026-12-03). Built from the Jamiryo O1 rule and the OYE indicators, all reading only closed bars (each has a test that moving the forming bar changes nothing):</p>
+<div class="tw"><table>
+<tr><th>Filter</th><th>Rule</th><th>Grid</th></tr>
+<tr><td><code>jo-tema-stack</code></td><td>TEMA 21 &gt; 34 &gt; 55 for longs (mirrored for shorts)</td><td>tf M5, M15, H1</td></tr>
+<tr><td><code>jo-mid-break</code></td><td>close beyond Tenkan(kp) and Donchian midline(dp)</td><td>tf M15/H1 × kp 9/26 × dp 20/55</td></tr>
+<tr><td><code>jo-cloud-side</code></td><td>higher-tf Ichimoku cloud side; refuse inside the cloud</td><td>htf H1, H4</td></tr>
+<tr><td><code>jo-ema-trend</code></td><td>higher-tf close vs EMA(pe) and EMA slope</td><td>htf H1/H4 × pe 34/55</td></tr>
+</table></div>
+<p>Pre-registered discovery screen on 2025 only (912 runs, nothing after 2026-01-01): 28 of 102 cells passed stage 1, the 12 best got 50 matched random controls, and the fixed selection rule (stage 2 + both 2025 halves positive, ≤ 2 per family) picked two cells, both on gold <code>oye-ema-mtf</code> M15:</p>
+<div class="tw"><table>
+<tr><th>Cell</th><th>Discovery net (base 775)</th><th>net/DD (base 4.4)</th><th>H1 / H2 net</th></tr>
+<tr><td><code>jo-ema-trend:htf=H1,pe=55</code></td><td>1,002.7</td><td>8.4</td><td>315 / 687</td></tr>
+<tr><td><code>jo-ema-trend:htf=H4,pe=34</code></td><td>835.1</td><td>6.6</td><td>179 / 656</td></tr>
+</table></div>
+<p><code>jo-mid-break</code> and <code>jo-cloud-side</code> looked good alone but did not beat matched random filters; <code>jo-tema-stack</code> never reached stage 2. Validation on 2026 is reserved and not run.</p>
+
+<h2>6. What this means</h2>
+<ul>
+<li><strong>Gate v2 should not replace v1 as-is.</strong> It is safer under noise but loses power; its sign-flip p asks "is the mean above zero", while random controls start below zero because of spread, so the two p-values differ by 0.14–0.35 (median).</li>
+<li><strong>The real limit is trades, not the gate.</strong> Below ~80 validation trades almost nothing passes any gate; a realistic edge (per-trade Sharpe 0.05–0.15) needs hundreds to thousands of trades. Longer history (GBPJPY, EURUSD 2020–2026 exist) or more trades per idea matter more than gate tweaks.</li>
+<li><strong>Filter gates need a different "beat the base" clause,</strong> e.g. per-trade quality (mean net of kept vs removed trades) instead of total net — then re-calibrate. F2 as defined is safe but blind.</li>
+<li><strong>Two filter cells are ready for validation:</strong> run the reserved 2026 argv for both <code>jo-ema-trend</code> cells through v1, F1 and F2, family m = 2.</li>
+</ul>
+
+<h2>7. Open items</h2>
+<ul>
+<li>The SW market data (<code>research-data/sw/*.bin</code>) lives only inside lane worktrees; it needs a permanent home before old worktrees are cleaned up.</li>
+<li>The acceptance tool should snapshot and restore the whole worktree per mutant (a mutant's regenerated tables were committed once).</li>
+<li>Council: a seat that fails (Codex returned nothing in topic 1) and a failed chair should mark the verdict, not exit 0 silently.</li>
+<li>These replays keep the old SW3 config, including a $20 per-cycle cap that refuses some gold trades.</li>
+</ul>
+<h2>8. Where everything is</h2>
+<p class="muted">Fusion repo <code>main</code>: <code>tools/gatecal</code> + <code>reports/gatecal</code> (lane 54, merge 8b27e5850), <code>tools/demotrack</code> (lane 55, 08b465c48), <code>tools/engine-replay/Jo*.cs</code> + <code>tools/jof</code> + <code>reports/jof</code> (lane 57, 3d8468964), <code>tools/gatecal2</code> + <code>reports/gatecal2</code> (lane 56, 7c65e069b). Council run: <code>TRADING/council/2026-12-05-gates/</code>.</p>
+<p class="muted">Unlisted page. Written with Claude Code.</p>
+</main></body></html>
