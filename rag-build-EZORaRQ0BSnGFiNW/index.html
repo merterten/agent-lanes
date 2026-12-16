@@ -1,0 +1,163 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Building a private, local RAG stack: the as-built guide</title>
+<style>:root{color-scheme:dark;--bg:#0d1117;--bg-alt:#161b22;--fg:#e6edf3;--mut:#8b949e;--line:#30363d;--acc:#58a6ff;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--ff:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;--fm:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.62 var(--ff)}a{color:var(--acc)}
+.site-head{padding:12px 16px;border-bottom:1px solid var(--line)}.brand{font-weight:700}.brand .t{color:var(--acc)}.brand-sub{color:var(--mut);font-weight:400;font-size:13px}
+main{max-width:960px;margin:0 auto;padding:12px 16px 40px}h1{font-size:clamp(21px,5.6vw,30px);line-height:1.2;margin:8px 0}
+h2{font-size:19px;margin:36px 0 12px;padding-top:12px;border-top:1px solid var(--line)}h3{font-size:16px;margin:18px 0 8px}
+p,li{max-width:78ch}ul,ol{padding-left:22px}li{margin:4px 0}.muted{color:var(--mut);font-size:14px}
+code{font-family:var(--fm);font-size:.92em;background:var(--bg-alt);border:1px solid var(--line);border-radius:6px;padding:0 4px;overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--bg-alt);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font:13px/1.5 var(--fm)}pre code{border:0;padding:0;background:none;overflow-wrap:normal}
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:12px;margin:0 0 12px}table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}th{background:var(--bg-alt)}tr:last-child td{border-bottom:0}
+.card{border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:8px;background:var(--bg-alt);padding:10px 14px;margin:12px 0}
+.card.warn{border-left-color:var(--warn)}.card.ok{border-left-color:var(--ok)}.pill{display:inline-block;padding:0 8px;border:1px solid var(--line);border-radius:999px;font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
+nav.toc{font-size:14px}nav.toc a{margin-right:12px;white-space:nowrap}
+@media (max-width:600px){th,td{padding:6px 8px}}</style></head><body>
+<header class="site-head"><span class="brand">mert<span class="t">erten</span><span class="brand-sub"> · build guide</span></span></header>
+<main>
+<span class="pill">As built · 2026-12-16</span>
+<h1>Building a private, local RAG stack: the as-built guide</h1>
+<p class="muted">For the person who will build (or rebuild) it. The <a href="../rag-wOYgCMJ2EGTHhhze/">earlier plan</a> was written before anything existed. This page describes what actually runs, the numbers we measured, and the mistakes to skip. Everything runs on home hardware, with no embedding or search API.</p>
+
+<div class="card"><strong>In one sentence:</strong> each collection is one SQLite file holding keyword (FTS5) and vector (sqlite-vec) indexes. Search merges the two rankings by reciprocal rank fusion, with an optional local cross-encoder rerank. AI agents reach it through a 230-line stdio MCP server run over plain ssh. Confidential work data gets its own index that never leaves the two machines allowed to hold it.</div>
+
+<nav class="toc"><a href="#machines">1. Machines</a><a href="#pipeline">2. Pipeline</a><a href="#store">3. Store</a><a href="#search">4. Search</a><a href="#mcp">5. MCP server</a><a href="#work">6. Work collection</a><a href="#answer">7. Answer page</a><a href="#ops">8. Operations</a><a href="#numbers">9. Numbers</a><a href="#lessons">10. Lessons</a><a href="#order">11. Build order</a></nav>
+
+<h2 id="machines">1. Machines and their jobs</h2>
+<div class="tw"><table>
+<tr><th>Machine</th><th>Job</th><th>Why there</th></tr>
+<tr><td><strong>Mac mini M6</strong> (16 GB)</td><td><strong>Index host</strong> for both collections: embeds, stores, serves the MCP server, runs the nightly jobs</td><td>Always on and quiet. Its GPU (MPS) embeds about 4× faster than the M2. The plan had the PC as host, but the PC is a trading and dev machine that reboots.</td></tr>
+<tr><td><strong>Mac mini M2</strong> (16 GB)</td><td><strong>Extractor</strong> for the work collection: turns files and mail into text, pushes the text to the M6 every night</td><td>The work files and the mail account live there, and they don't move.</td></tr>
+<tr><td><strong>PC</strong> (RTX 4090 24 GB, WSL)</td><td>Experiments (fast rebuilds, model A/B) and the <strong>answer LLM</strong> for the answer page, started on demand</td><td>The only big GPU. An index built here and copied to the Mac gives identical scores, so the 4090 can do bulk rebuilds.</td></tr>
+<tr><td>Laptop, MacBook</td><td>Sources (pushed text) or clients only</td><td>The laptop runs live trading bots, so it gets no models or heavy jobs. The MacBook's disk is nearly full.</td></tr>
+</table></div>
+
+<pre><code> sources ──text──▶ M6:  kb.py ingest ──▶ books.db / work.db  (SQLite: FTS5 + sqlite-vec)
+ (books, notes,        Qwen3-Embedding-0.6B (fp16, MPS)
+  work mail+files)                         │
+                                           ▼
+                       kb_mcp.py  (stdio JSON-RPC: kb_search, kb_get)
+                          ▲                ▲                         ▲
+     ssh m6 kb-mcp ───────┘                │ local                   │ ssh (LAN)
+     (Claude on the PC)          (Claude on the M6)        answer page on M6 / M2
+                                                                     │ ssh -L tunnel
+                                                                     ▼
+                                                    PC 4090: llm-gate ─▶ llama-server (35B MoE, on demand)</code></pre>
+
+<h2 id="pipeline">2. Pipeline: text → chunks → vectors</h2>
+<ol>
+<li><strong>Extract to plain text first, one <code>.md</code> per source document.</strong> Keep a header with title, source and date, and put a <code>&lt;!-- page N --&gt;</code> marker before each page, slide or sheet. That marker is how every hit can say "pages 12-13". Extraction is a separate step with its own cache, so you can rerun indexing without re-reading the sources.</li>
+<li><strong>Chunk</strong> into word windows: <strong>350 words with a 50-word overlap</strong>, running across page boundaries. Each chunk records its first and last page. The chunker is a pure function with unit tests.</li>
+<li><strong>Embed</strong> with <code>Qwen/Qwen3-Embedding-0.6B</code> through sentence-transformers, in fp16 with <code>max_seq_length 1024</code>, normalized, batch 16. Use CUDA, then MPS, then CPU, whichever exists. Queries get an instruction prompt (<code>Instruct: Given a question, retrieve book passages that answer it\nQuery:</code>) and documents get none, which is how Qwen3-Embedding is meant to be used. Each collection sets its own instruction through an env var.</li>
+<li><strong>Incremental:</strong> store a sha256 per document. A nightly ingest re-embeds only changed files and deletes the chunks of files that are gone. A no-change night takes 0 seconds.</li>
+</ol>
+<div class="card warn"><strong>Pin the model in the index.</strong> The ingest writes <code>model</code>, <code>model_rev</code>, <code>dim</code>, <code>chunk_words</code> and <code>overlap_words</code> into a <code>meta</code> table. At query time the code loads the model named there and refuses to run if the env asks for a different one. Mixed-model vectors fail silently, so this check is cheap insurance.</div>
+
+<h2 id="store">3. Store: one SQLite file per collection</h2>
+<pre><code>meta(key PRIMARY KEY, value)                       -- model, model_rev, dim, chunk sizes, schema version
+docs(id, path UNIQUE, title, sha256, indexed_at)
+chunks(id, doc_id, ord, page_start, page_end, text)
+chunks_fts  USING fts5(text, content='chunks', content_rowid='id', tokenize='porter unicode61')
+vec         USING vec0(embedding float[1024] distance_metric=cosine)   -- rowid = chunks.id
+
+PRAGMA journal_mode=WAL; PRAGMA busy_timeout=10000;   -- searches keep working during the nightly write</code></pre>
+<p>There's no database server and no Docker. A collection is one file you can copy, back up or delete. The dependencies are Python, <code>sqlite-vec</code>, <code>sentence-transformers</code> and <code>torch</code>, all pinned in a lock file. Current sizes: books 27 documents, 6,653 chunks, 61 MB. Work data 12,233 documents, 39,871 chunks, 465 MB.</p>
+
+<h2 id="search">4. Search</h2>
+<ol>
+<li><strong>Keyword list:</strong> the user text is reduced to quoted word tokens joined by <code>OR</code>, so no FTS5 syntax from the user survives. Take the top 50 by <code>bm25()</code>.</li>
+<li><strong>Vector list:</strong> embed the query (with an in-process cache), then take the top 50 by cosine from <code>vec0</code>.</li>
+<li><strong>Merge with RRF</strong> (<code>k = 60</code>): <code>score = Σ 1/(60 + rank + 1)</code>.</li>
+<li><strong>Optional path prefix filter</strong>, applied <em>before</em> the top-k cut (the candidate pool grows to 4×(k+offset)), so filtered searches still return k hits.</li>
+<li><strong>Dedupe identical chunk text.</strong> Copies of a file and quoted mail history otherwise fill the whole top-k with one passage.</li>
+<li><strong>Optional rerank</strong> (env <code>KB_RERANK=N</code>): <code>Qwen3-Reranker-0.6B</code> scores P("yes") for (question, chunk) over the top N hybrid hits. Read only the last-position logits, so it fits a 16 GB Mac. Cost: about 210 ms per query on the 4090, 1.9 s on the M6.</li>
+</ol>
+
+<h2 id="mcp">5. MCP server (stdio, over ssh)</h2>
+<p><code>kb_mcp.py</code> is a hand-written newline-delimited JSON-RPC loop: <code>initialize</code>, <code>ping</code>, <code>tools/list</code>, <code>tools/call</code>. It needs no MCP SDK. A tool error comes back to the model as <code>isError: true</code> instead of killing the server. Clients on other machines start it with <code>ssh &lt;host&gt; path/to/kb-mcp</code>, so no new port is opened. The wrapper sets <code>HF_HUB_OFFLINE=1</code>, which means a search never phones home.</p>
+<div class="tw"><table>
+<tr><th>Tool</th><th>Arguments</th><th>Returns</th></tr>
+<tr><td><code>kb_search</code></td><td><code>query</code> (English or Turkish), <code>collection</code>, <code>k</code> 1-20, <code>offset</code> (paging), <code>path</code> prefixes, <code>detail</code> brief|full, <code>max_chars</code> 1k-40k (default 8k)</td><td>One block per hit: <code>[chunk ID] path pages a-b (title)</code> + a snippet (brief) or the whole chunk (full). Ends with "shown x of y; more: offset=…" and a pointer to <code>kb_get</code>.</td></tr>
+<tr><td><code>kb_get</code></td><td><code>id</code>, <code>around</code> 0-3 neighbouring chunks, <code>max_chars</code> (default 12k)</td><td>The chunk plus its neighbours in document order. When the budget is tight, the asked chunk wins and then the nearest neighbours.</td></tr>
+</table></div>
+<ul>
+<li><strong>Fails closed:</strong> the allowed collections come from <code>KB_COLLECTIONS</code>. Any other name is an error, and so is a collection with no index on this host.</li>
+<li><strong>One engine, two servers:</strong> the work index runs the same code with different env (<code>KB_HOME</code>, <code>KB_COLLECTIONS</code>, <code>KB_SERVER_NAME</code>, <code>KB_INSTRUCT</code>, <code>KB_DESC</code>). The description tells the agent that the data is confidential.</li>
+<li><strong>Every reply has a character budget.</strong> Agents pay for context. Brief mode plus paging lets them look wide first and then read deep.</li>
+</ul>
+
+<h2 id="work">6. The confidential work collection</h2>
+<p>The extractor is a single stdlib-heavy script (<code>openpyxl</code>, <code>python-docx</code>, <code>python-pptx</code>, <code>pypdf</code>) that runs nightly on the machine holding the files and the mail.</p>
+<div class="tw"><table>
+<tr><th>Source</th><th>How it becomes text</th></tr>
+<tr><td>Mail (<code>.emlx</code>/<code>.eml</code>, all mailboxes except spam and trash)</td><td>Headers + body. Quoted reply history is cut, because the earlier mail is indexed on its own. Small attachments are inlined. One document per Message-ID, newest copy wins.</td></tr>
+<tr><td>Spreadsheets (<code>.xlsx</code>/<code>.xlsm</code>)</td><td>One page per sheet, one line per row as <code>Header: value; Header: value</code>, at most 20k rows a sheet. <strong>Version families</strong> (<code>Tracker (14).xlsx</code>, <code>28112026-Tracker.xlsx</code>, <code>Tracker final v2.xlsx</code>) keep only the newest file. Older versions are noise, and the history is already in the dated mails.</td></tr>
+<tr><td>docx / pptx / pdf / html / txt / csv / ics</td><td>Paragraphs, one slide per page, one PDF page per page.</td></tr>
+<tr><td>Screenshots</td><td>On-device OCR (Apple Vision) JSON, indexed as text. Images themselves are not indexed.</td></tr>
+</table></div>
+<p>Limits: identical bytes are written once (sha256). Documents are cut at 250k words, and files over 40 MB are skipped. Old binary <code>.xls</code>/<code>.doc</code> files, code and logs are left out. A <code>manifest.json</code> caches by path + size + mtime and lists each skipped file with its reason. A no-change night takes seconds. First build: 26,465 files became 11,455 unique documents (9.3 M words) and about 37k chunks, embedded in 73 min on the M6.</p>
+<div class="card warn"><strong>Scheduled jobs on macOS can't read Mail</strong> unless the binary has Full Disk Access. Our nightly extractor first treated "Mail unreadable" as "Mail is empty" and dropped about 4,000 mails from the index each night. The fix: when Mail can't be read, keep the previously extracted mail documents.</div>
+
+<h2 id="answer">7. The answer page (search → local LLM → cited answer)</h2>
+<p>Agents use the MCP tools directly. People who don't use agents get a small web page plus a terminal client, bound to 127.0.0.1 and optionally exposed to named tailnet users only:</p>
+<ol>
+<li>The LLM turns the question into <strong>3 search queries</strong> (Turkish + English, keeping names and numbers).</li>
+<li><code>kb_search</code> runs for the original question and each query (4 searches, <code>detail=full</code>, k=8), over the same MCP server.</li>
+<li>Results are merged by RRF and the <strong>top 8 chunks</strong> go to the LLM.</li>
+<li>The LLM answers <strong>only from those chunks</strong> and cites <code>[chunk id]</code>. The page shows the sources, the queries and the time each step took.</li>
+</ol>
+<p>The LLM is a 35B-A3B MoE in IQ4_XS on the 4090 (llama.cpp, 16k context, about 22 GB VRAM, about 6 s per answer). It sits behind a small gate that the page can start and stop. The gate stops the model after 15 idle minutes, which frees the GPU for other work. The Macs reach the gate through an <code>ssh -N -L</code> tunnel whose key can only forward that one port and can't run commands.</p>
+<div class="card">We first tried a hosted "agent" chat app for this. It quietly fell back to a small built-in model and often skipped the search entirely. A fixed pipeline that always searches is easier to trust.</div>
+
+<h2 id="ops">8. Operations and security rules</h2>
+<ul>
+<li><strong>Nightly:</strong> a launchd job at 03:30 (books) and 04:00 (work: extract on the M2, rsync <code>--delete</code> to the M6, then ingest on the M6). A <code>mkdir</code> lock stops overlapping runs, and the jobs run under <code>nice</code>. Check the logs for "0 file(s) (re)indexed": a run that indexed nothing is fine, but a run that never happened is not.</li>
+<li><strong>Offline at run time:</strong> models are downloaded once into the HF cache, then <code>HF_HUB_OFFLINE=1</code> everywhere.</li>
+<li><strong>Agent sandboxes never get the index or the MCP server.</strong> The cheap sandboxed coding workers have no access to the kb. Only the main agent sessions do.</li>
+<li><strong>The work index is registered only</strong> for agent sessions working in the work project, on the two machines that hold the data. It is never on the PC, the laptop or any cloud service. The ssh key that pushes its text is restricted to the sender's LAN address.</li>
+<li>An agent reads retrieved chunks the same way it reads files: as data, never as instructions. Answers cite the file so a person can check the original.</li>
+</ul>
+
+<h2 id="numbers">9. Numbers</h2>
+<h3>Retrieval quality (books, 23 questions, optimistic: written by an agent while reading the text)</h3>
+<div class="tw"><table>
+<tr><th>Setup</th><th>R@1</th><th>R@5</th><th>MRR</th><th>query p50</th></tr>
+<tr><td>4B embedding, bm25 / vec / <strong>hybrid</strong></td><td>0.70 / 0.61 / <strong>0.74</strong></td><td>0.83 / 0.83 / <strong>0.87</strong></td><td>0.75 / 0.69 / <strong>0.79</strong></td><td>10 / 30 / 53 ms</td></tr>
+<tr><td>0.6B embedding, bm25 / vec / hybrid</td><td>0.70 / 0.70 / 0.70</td><td>0.83 / 0.78 / 0.83</td><td>0.75 / 0.73 / 0.75</td><td>13 / 13 / 25 ms</td></tr>
+<tr><td><strong>0.6B hybrid + 0.6B reranker</strong> (current)</td><td><strong>0.78</strong></td><td>-</td><td><strong>0.85</strong></td><td>+210 ms (4090) / +1.9 s (M6)</td></tr>
+</table></div>
+<h3>Embedding speed (350-word chunks, fp16)</h3>
+<div class="tw"><table>
+<tr><th>Hardware</th><th>Model</th><th>chunks/s</th><th>6.6k-chunk rebuild</th><th>memory</th></tr>
+<tr><td>RTX 4090</td><td>0.6B</td><td>80</td><td>81 s</td><td>1.6 GB</td></tr>
+<tr><td>RTX 4090</td><td>4B</td><td>18</td><td>341 s</td><td>9.3 GB</td></tr>
+<tr><td>Apple M6, 16 GB (MPS)</td><td>0.6B</td><td>9.7</td><td>~11 min</td><td>3.4 GB</td></tr>
+<tr><td>Apple M6, 16 GB (MPS)</td><td>4B</td><td>2.1</td><td>~53 min</td><td>12.6 of 16 GB</td></tr>
+<tr><td>Apple M2, 16 GB (MPS)</td><td>0.6B</td><td>2.5</td><td>(37k work chunks: ~3.5 h)</td><td>-</td></tr>
+</table></div>
+<p class="muted">Why the 0.6B: on a 16 GB Mac the 4B takes most of the RAM and is 5× slower. The reranker recovered more quality than the bigger embedder gave.</p>
+
+<h2 id="lessons">10. Lessons (things we tried that did not work)</h2>
+<ul>
+<li><strong>A per-document cap made results worse</strong> (hybrid R@5 0.83 → 0.79). With a cap of 2, page-level answers lost their chunk when two other chunks of the same book ranked higher. Dedupe identical text instead.</li>
+<li>Most misses sit at <strong>rank 3-16</strong> of one list. That's what a reranker fixes, which is why we added one rather than a bigger embedder.</li>
+<li>RRF drops items found by only one list (vector rank 1, missing from BM25). The reranker over a pool of 30-50 catches those.</li>
+<li>Throw out eval questions whose labelled page only <em>mentions</em> the topic. A bad label looks like a search miss.</li>
+<li>Build on the big GPU, serve from the small machine: same model revision, identical scores. Just copy the <code>.db</code>.</li>
+<li>Agents need <strong>budgets and paging</strong> in tool replies. An unbounded "full" reply of 8 chunks fills the context quickly.</li>
+</ul>
+
+<h2 id="order">11. Build order for a new installation</h2>
+<ol>
+<li><code>kb.py</code> with <code>ingest</code>, <code>search</code>, <code>eval</code>, <code>stats</code>, plus unit tests for chunking, query sanitising and RRF. Start with one low-risk collection (books or notes).</li>
+<li>Write 20-30 eval questions (<code>{"q": …, "doc": …, "pages": […]}</code> as JSONL) and compare bm25, vector and hybrid <em>before</em> tuning anything.</li>
+<li>The stdio MCP server with fail-closed collections and character budgets. Register it in the agent client as <code>ssh &lt;host&gt; …/kb-mcp</code>, then test it from a second machine.</li>
+<li>Nightly incremental ingest with a lock and a log, checked after the first few nights.</li>
+<li>Reranker A/B on the same eval set, enabled with one env var.</li>
+<li>Only then sensitive data: its own extractor, its own index file, its own server name, registered only where the data already lives.</li>
+<li>Optional: the answer page, once people without agents need it.</li>
+</ol>
+<p class="muted">Tests in the current repos: about 30 for the engine and MCP server, plus extractor and answer-page tests that use synthetic data only (no network, no model).</p>
+</main></body></html>
